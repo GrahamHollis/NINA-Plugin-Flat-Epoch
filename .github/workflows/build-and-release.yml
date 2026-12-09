@@ -1,0 +1,76 @@
+name: Build and Release
+
+# Runs on GitHub when a version tag (v1.1.0.0 style) is pushed by publish-github.ps1.
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+.[0-9]+'
+
+env:
+  PLUGIN_NAME: Flat_Epoch
+  DLL_NAME: Hologram.NINA.FlatEpoch
+
+# Default GITHUB_TOKEN is read-only on new repos; release creation needs write.
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Get version from tag
+        id: ver
+        shell: pwsh
+        run: echo "value=$($env:GITHUB_REF_NAME -replace '^v','')" >> $env:GITHUB_OUTPUT
+
+      - name: Build .NET Assemblies
+        run: |
+          dotnet restore "source/Flat Epoch.sln"
+          dotnet build "source/Flat Epoch.sln" -c Release -p:PostBuildEvent= -p:Version=${{ steps.ver.outputs.value }}
+
+      - name: Prepare package
+        run: |
+          mkdir packages/${{ env.DLL_NAME }}
+          Copy-Item "source/bin/Release/net8.0-windows/${{ env.DLL_NAME }}.dll" "packages/${{ env.DLL_NAME }}/${{ env.DLL_NAME }}.dll" -Force
+          Copy-Item "source/bin/Release/net8.0-windows/${{ env.DLL_NAME }}.pdb" "packages/${{ env.DLL_NAME }}/${{ env.DLL_NAME }}.pdb" -Force
+
+      - name: Create Plugin archive and manifest
+        shell: pwsh
+        run: |
+          curl https://raw.githubusercontent.com/Isbeorn/nina.plugin.manifests/main/tools/CreateNET7Manifest.ps1 -o CreateNET7Manifest.ps1
+          pwsh CreateNET7Manifest.ps1 -file packages/${{ env.DLL_NAME }}/${{ env.DLL_NAME }}.dll -installerUrl https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/${{ env.PLUGIN_NAME }}-${{ steps.ver.outputs.value }}.zip -createArchive -includeAll -archiveName ${{ env.PLUGIN_NAME }}.${{ steps.ver.outputs.value }}
+          Rename-Item -Path "manifest.json" -NewName "${{ env.PLUGIN_NAME }}.${{ steps.ver.outputs.value }}.manifest.json"
+
+      - name: Create Release
+        id: create_release
+        uses: actions/create-release@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: ${{ github.ref_name }}
+          release_name: Flat Epoch ${{ github.ref_name }}
+          draft: true
+          prerelease: false
+
+      - name: Upload Plugin Zip
+        uses: actions/upload-release-asset@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          upload_url: ${{ steps.create_release.outputs.upload_url }}
+          asset_path: ./${{ env.PLUGIN_NAME }}.${{ steps.ver.outputs.value }}.zip
+          asset_name: ${{ env.PLUGIN_NAME }}-${{ steps.ver.outputs.value }}.zip
+          asset_content_type: application/zip
+
+      - name: Upload Manifest
+        uses: actions/upload-release-asset@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          upload_url: ${{ steps.create_release.outputs.upload_url }}
+          asset_path: ./${{ env.PLUGIN_NAME }}.${{ steps.ver.outputs.value }}.manifest.json
+          asset_name: ${{ env.PLUGIN_NAME }}.${{ steps.ver.outputs.value }}.manifest.json
+          asset_content_type: application/json
